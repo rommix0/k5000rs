@@ -462,12 +462,10 @@ impl Gui {
         }
     }
 
-    /// Update a source parameter across ALL active sources (`0..num_sources`). Cutoff & decay also
-    /// emit their real-time Kawai K5000 performance MIDI CC (`CC 74/75`) so currently held voices
-    /// sweep immediately in addition to updating the FR30 Edit Buffer!
+    /// Update a source parameter across ALL active sources (`0..num_sources`) in the FR30 Edit Buffer.
     ///
-    /// The OS adds a performance CC (64 = none) to the patch's own value on every later note, so
-    /// `CC 71/72/73` are not sent: they do not reach held voices and would count the edit twice.
+    /// The matching performance CC (`CC 71..=75`) is not sent: the OS adds it (64 = none) to the
+    /// patch's own value on every later note, which would count the edit twice.
     pub(crate) fn set_source_param_all(&mut self, idx: usize, val: u8) {
         let v = val & 0x7F;
         let n_src = (self.patch.common.num_sources() as usize).clamp(1, 6);
@@ -480,16 +478,6 @@ impl Gui {
         }
         if !syx.is_empty() {
             self.shared.push_control(Control::SendSysex(syx));
-            // Real-time K5000 MIDI CCs sweep already-held voices immediately:
-            let live_cc = match idx {
-                src_idx::DCF_CUTOFF => Some((74u8, v)),
-                src_idx::DCA_D1_TIME => Some((75u8, v)),
-                _ => None,
-            };
-            if let Some((cc, cc_val)) = live_cc {
-                self.shared
-                    .push_control(Control::SendMidi([0xB0, cc, cc_val]));
-            }
             self.persist_patch();
         }
     }

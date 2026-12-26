@@ -431,9 +431,11 @@ fn full_patch_load_recentres_the_performance_ccs() {
     }
 }
 
-/// Play C4 on the live engine and return how long it stays above -30 dB after its Note Off, in ms.
-fn audible_release_ms(engine: &mut Engine, shared: &Shared) -> f32 {
+/// Play C4 on the live engine: the brightness of the held note in dB (level of its sample-to-sample
+/// change), and how long it stays above -30 dB after its Note Off, in ms.
+fn play_c4(engine: &mut Engine, shared: &Shared) -> (f32, f32) {
     const WINDOW: usize = 640;
+    let (mut last, mut change) = (0.0f32, 0.0f32);
     let mut windows = |midi: Option<[u8; 3]>, count: usize| -> Vec<f32> {
         if let Some(data) = midi {
             let stamp = shared.consumed.load(Ordering::Relaxed);
@@ -451,6 +453,10 @@ fn audible_release_ms(engine: &mut Engine, shared: &Shared) -> f32 {
             if let Ok((l, r)) = engine.audio.pop() {
                 shared.consumed.fetch_add(1, Ordering::Relaxed);
                 energy[n / WINDOW] += l * l + r * r;
+                if (25..35).contains(&(n / WINDOW)) && count == 35 {
+                    change += (l - last) * (l - last);
+                }
+                last = l;
                 n += 1;
             } else {
                 assert!(Instant::now() < deadline, "Timed out pulling audio");
@@ -466,7 +472,12 @@ fn audible_release_ms(engine: &mut Engine, shared: &Shared) -> f32 {
     assert!(level > 0.0, "the held note is silent");
     let tail = windows(Some([0x80, 60, 0]), 500);
     let len = tail.iter().position(|&e| e < level * 1e-3);
-    len.unwrap_or(tail.len()) as f32 * WINDOW as f32 / 44.1
+    let release_ms = len.unwrap_or(tail.len()) as f32 * WINDOW as f32 / 44.1;
+    (10.0 * change.log10(), release_ms)
+}
+
+fn audible_release_ms(engine: &mut Engine, shared: &Shared) -> f32 {
+    play_c4(engine, shared).1
 }
 
 /// After every way of changing patch, the audible release is the new patch's own, and a RELEASE
@@ -546,6 +557,32 @@ fn audible_release_follows_the_patch_on_every_patch_change() {
     }
     let edited_ms = audible_release_ms(&mut engine, &shared);
     assert!(near(edited_ms, long_ms), "edit {edited_ms} vs {long_ms}");
+
+    // CUTOFF likewise, by the brightness.
+    let dull = {
+        let mut p = short.clone();
+        for src in &mut p.sources {
+            src.set(src_idx::DCF_CUTOFF, 20);
+        }
+        p
+    };
+    load_user(&dull);
+    let (dull_db, _) = play_c4(&mut engine, &shared);
+    load_user(&short);
+    let rev = shared.patch_rev.load(Ordering::Acquire);
+    shared.daw_macro_cutoff.store(20, Ordering::Release);
+    shared.daw_macro_dirty.store(true, Ordering::Release);
+    while shared.patch_rev.load(Ordering::Acquire) == rev {
+        engine.wake();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (edited_db, _) = play_c4(&mut engine, &shared);
+    println!("cutoff 20: stored {dull_db:.1} dB, edited {edited_db:.1} dB");
+    assert!(
+        (edited_db - dull_db).abs() < 1.0,
+        "{edited_db} vs {dull_db}"
+    );
+    load_user(&long);
 
     // User Bank select, prev/next, Undo, Init and Revert.
     stretch();

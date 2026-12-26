@@ -789,7 +789,6 @@ fn worker_main(
         }
 
         // 1b. Drain lock-free DAW macro automation updates -> genuine Kawai K5000 SysEx
-        // Only cutoff & decay add their CC, see `Gui::set_source_param_all`.
         if shared.daw_macro_dirty.swap(false, Ordering::AcqRel) {
             if let Some((ref mut cpu, ref mut bus, _)) = machine {
                 let mut sent = false;
@@ -811,7 +810,6 @@ fn worker_main(
                             syx.extend_from_slice(&sysex_source(s, src_idx::DCF_CUTOFF as u8, v));
                         }
                         send_sysex_drained(cpu, bus, &syx);
-                        bus.push_midi(&[0xB0, 74, v]);
                         if let Ok(mut ap) = shared.active_patch.write() {
                             for src in ap.sources.iter_mut().take(num_src as usize) {
                                 src.set(src_idx::DCF_CUTOFF, v);
@@ -914,7 +912,6 @@ fn worker_main(
                             syx.extend_from_slice(&sysex_source(s, src_idx::DCA_D1_TIME as u8, v));
                         }
                         send_sysex_drained(cpu, bus, &syx);
-                        bus.push_midi(&[0xB0, 75, v]);
                         if let Ok(mut ap) = shared.active_patch.write() {
                             for src in ap.sources.iter_mut().take(num_src as usize) {
                                 src.set(src_idx::DCA_D1_TIME, v);
