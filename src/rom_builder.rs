@@ -671,11 +671,11 @@ fn generate_cc0_wave(idx: usize, cat: WaveCategory, mip_tier: u8) -> (Vec<i16>, 
             (out, true)
         }
         WaveCategory::SynthSquare => {
-            // Pure hollow odd-harmonic analog square wave (#414 warm square, #415 bright square)
+            // Syn Square1: hollow odd-harmonic analog square wave (Syn Square2 has a fitted spectrum)
             let n = loop_len_32;
             let mut out = vec![0.0f32; n];
             let cycles = 32.0f64;
-            let max_h = cap_harmonics(if idx == 414 { 25 } else { 19 }, mip_tier);
+            let max_h = cap_harmonics(19, mip_tier);
             for h in (1..=max_h).step_by(2) {
                 let hf = h as f32;
                 let a = (1.0 / hf) * (1.0 - (hf / (max_h as f32 + 2.0)).powi(2));
