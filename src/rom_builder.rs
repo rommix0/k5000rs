@@ -685,14 +685,15 @@ fn generate_cc0_wave(idx: usize, cat: WaveCategory, mip_tier: u8) -> (Vec<i16>, 
             (out, true)
         }
         WaveCategory::SynthPulse => {
-            // Bandlimited fixed-duty analog pulse wave (Pulse1=25%, Pulse2=15%, Pulse20=20%, Pulse40=40%)
+            // Bandlimited fixed-duty analog pulse wave (Pulse1=25%, Pulse2=15%, Pulse20=3/16, Pulse40=40%)
             let n = loop_len_32;
             let mut out = vec![0.0f32; n];
             let cycles = 32.0f64;
             let pw = match idx {
                 415 => 0.25,
                 416 => 0.15,
-                417 => 0.20,
+                // A recording keeps harmonics 10, 15 and 20 and lacks the 16th, so it is 3/16, not 20%.
+                417 => 3.0 / 16.0,
                 418 => 0.40,
                 _ => 0.25,
             };
