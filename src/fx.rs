@@ -28,8 +28,11 @@ pub type BusFrame = [(f32, f32); FX_BUSES];
 
 /// LC7527 band centres, from the capacitors on the service manual's schematic.
 const GEQ_FREQS: [f32; 7] = [102.0, 180.0, 390.0, 930.0, 1800.0, 3900.0, 7700.0];
-const GEQ_DB_PER_STEP: f32 = 2.0;
-const GEQ_Q: f32 = 1.05;
+/// Resistance ahead of a band's resonator for 1 to 6 steps of 2 dB, from the LC7527 data sheet.
+const GEQ_TAP_OHMS: [f32; 6] = [28_216.0, 12_073.0, 6_786.0, 4_211.0, 2_816.0, 1_866.0];
+const GEQ_COIL_OHMS: f32 = 650.0;
+const GEQ_COIL_Q: f32 = 4.064;
+const GEQ_FEEDBACK_OHMS: f32 = 7_500.0;
 
 const CHIP_REVERB: usize = 0;
 const CHIP_EFX34: usize = 1;
@@ -119,48 +122,77 @@ impl K5000FxConfig {
     }
 }
 
-/// One analogue EQ band: an LC resonator that boosts or cuts by `gain`.
+/// One band's series resonator: capacitor, gyrator inductor and gain resistor, as the current it draws
+/// relative to the 7.5 kohm resistor. A band-pass with both input and output across the same nodes.
 #[derive(Clone, Copy, Default)]
 struct GeqBand {
-    b: [f32; 3],
+    gain: f32,
     a: [f32; 2],
     z: [[f32; 2]; 2],
-    active: bool,
+    boost: bool,
 }
 
 impl GeqBand {
-    fn set(&mut self, sr: f32, freq: f32, gain_db: f32) {
-        self.active = gain_db != 0.0 && freq < 0.45 * sr;
-        if !self.active {
-            self.z = [[0.0; 2]; 2];
+    fn set(&mut self, sr: f32, freq: f32, steps: i8) {
+        let taps = usize::from(steps.unsigned_abs()).min(GEQ_TAP_OHMS.len());
+        self.boost = steps > 0;
+        if taps == 0 || freq >= 0.45 * sr {
+            *self = Self::default();
             return;
         }
-        let gain = 10.0f32.powf(gain_db.abs() / 20.0);
+        let series = GEQ_TAP_OHMS[taps - 1] + GEQ_COIL_OHMS;
         let w = TAU * freq / sr;
-        let alpha = w.sin() / (2.0 * GEQ_Q);
-        let narrow = [1.0 + alpha, -2.0 * w.cos(), 1.0 - alpha];
-        let raised = [1.0 + alpha * gain, narrow[1], 1.0 - alpha * gain];
-        let (num, den) = if gain_db > 0.0 {
-            (raised, narrow)
-        } else {
-            (narrow, raised)
-        };
-        self.b = num.map(|x| x / den[0]);
-        self.a = [den[1] / den[0], den[2] / den[0]];
+        let alpha = w.sin() * series / (2.0 * GEQ_COIL_Q * GEQ_COIL_OHMS);
+        let a0 = 1.0 + alpha;
+        self.gain = GEQ_FEEDBACK_OHMS / series * alpha / a0;
+        self.a = [-2.0 * w.cos() / a0, (1.0 - alpha) / a0];
+    }
+
+    /// Output for input `x`, given that its delayed part is already known.
+    fn tick(&mut self, ch: usize, x: f32) -> f32 {
+        let z = &mut self.z[ch];
+        let y = self.gain * x + z[0];
+        z[0] = z[1] - self.a[0] * y;
+        z[1] = -self.gain * x - self.a[1] * y + 1e-20;
+        y
+    }
+}
+
+/// The LC7527 and its amplifier. All bands hang on the same two nodes: boosting ones shunt the
+/// feedback, cutting ones the input, so neighbouring bands overlap less than filters in a row would.
+#[derive(Clone, Copy, Default)]
+struct GraphicEq([GeqBand; GEQ_FREQS.len()]);
+
+impl GraphicEq {
+    fn set(&mut self, sr: f32, steps: [i8; GEQ_FREQS.len()]) {
+        for ((band, &freq), step) in self.0.iter_mut().zip(&GEQ_FREQS).zip(steps) {
+            band.set(sr, freq, step);
+        }
     }
 
     fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
-        if !self.active {
-            return x;
-        }
-        let (b, a) = (self.b, self.a);
         std::array::from_fn(|ch| {
-            let z = &mut self.z[ch];
-            let y = b[0] * x[ch] + z[0];
-            z[0] = b[1] * x[ch] - a[0] * y + z[1];
-            z[1] = b[2] * x[ch] - a[1] * y + 1e-20;
+            let (mut held, mut load) = (0.0, 1.0);
+            for band in self.0.iter().filter(|band| !band.boost) {
+                held += band.z[ch][0];
+                load += band.gain;
+            }
+            let node = (x[ch] - held) / load;
+            let mut y = node;
+            for band in &mut self.0 {
+                let drawn = band.tick(ch, node);
+                if band.boost {
+                    y += drawn;
+                }
+            }
             y
         })
+    }
+
+    fn reset(&mut self) {
+        for band in &mut self.0 {
+            band.z = [[0.0; 2]; 2];
+        }
     }
 }
 
@@ -252,7 +284,7 @@ pub struct K5000EffectsRack {
     done: Vec<[f32; 2]>,
     /// When resampling: how many of them belong to each host frame and those before it
     due: Vec<usize>,
-    geq: [GeqBand; 7],
+    geq: GraphicEq,
     to_dsp: Resampler<{ 2 * FX_BUSES }>,
     from_dsp: Resampler<2>,
     resample: bool,
@@ -294,7 +326,7 @@ impl K5000EffectsRack {
             waiting: Vec::new(),
             done: Vec::new(),
             due: Vec::new(),
-            geq: [GeqBand::default(); 7],
+            geq: GraphicEq::default(),
             to_dsp: Resampler::new(f64::from(sr), DSP_RATE),
             from_dsp: Resampler::new(DSP_RATE, f64::from(sr)),
             resample: (f64::from(sr) - DSP_RATE).abs() > 0.5,
@@ -310,9 +342,7 @@ impl K5000EffectsRack {
         }
         self.chain = (0, 0);
         self.sends = [(0, 0); 2];
-        for band in &mut self.geq {
-            band.z = [[0.0; 2]; 2];
-        }
+        self.geq.reset();
         self.to_dsp.history.fill([0.0; 2 * FX_BUSES]);
         self.from_dsp.history.fill([0.0; 2]);
         self.offset = [0.0; 2];
@@ -338,14 +368,11 @@ impl K5000EffectsRack {
 
     pub fn sync_from_work_ram(&mut self, work_ram: &[u8]) {
         self.cfg = K5000FxConfig::from_work_ram(work_ram);
-        for ((band, &freq), &raw) in self.geq.iter_mut().zip(&GEQ_FREQS).zip(&self.cfg.geq_raw) {
-            let steps = if (58..=70).contains(&raw) {
-                f32::from(raw) - 64.0
-            } else {
-                0.0
-            };
-            band.set(self.sr, freq, steps * GEQ_DB_PER_STEP);
-        }
+        let steps = self.cfg.geq_raw.map(|raw| match raw {
+            58..=70 => raw as i8 - 64,
+            _ => 0,
+        });
+        self.geq.set(self.sr, steps);
     }
 
     fn run_chip(&mut self, chip: usize, inputs: [(i32, i32); 2]) -> [(i32, i32); 3] {
@@ -443,9 +470,7 @@ impl K5000EffectsRack {
                 self.done[i]
             };
             if self.enable_geq {
-                for band in &mut self.geq {
-                    y = band.process(y);
-                }
+                y = self.geq.process(y);
             }
             *slot = y.into();
         }
@@ -457,23 +482,38 @@ impl K5000EffectsRack {
 mod tests {
     use super::*;
 
+    /// Gain in dB of the graphic EQ for a sine.
+    fn geq_gain(steps: [i8; 7], freq: f32) -> f32 {
+        let mut eq = GraphicEq::default();
+        eq.set(44_100.0, steps);
+        let mut peak = 0.0f32;
+        for n in 0..20_000 {
+            let y = eq.process([(TAU * freq * n as f32 / 44_100.0).sin(); 2])[0];
+            if n > 10_000 {
+                peak = peak.max(y.abs());
+            }
+        }
+        20.0 * peak.log10()
+    }
+
     #[test]
     fn geq_band_gives_two_db_per_step_at_its_centre() {
-        for steps in [-6i32, -1, 3, 6] {
-            let db = steps as f32 * GEQ_DB_PER_STEP;
-            let mut band = GeqBand::default();
-            band.set(44_100.0, 930.0, db);
-            let mut peak = 0.0f32;
-            for n in 0..20_000 {
-                let y = band.process([(TAU * 930.0 * n as f32 / 44_100.0).sin(); 2])[0];
-                if n > 10_000 {
-                    peak = peak.max(y.abs());
-                }
+        for steps in -6i8..=6 {
+            let gain = geq_gain([0, 0, 0, steps, 0, 0, 0], 930.0);
+            let want = 2.0 * f32::from(steps);
+            assert!((gain - want).abs() < 0.15, "{steps} steps gave {gain}");
+        }
+    }
+
+    /// The data sheet's plot has 13 to 14.6 dB with all bands at +12 dB; its bands are a little
+    /// further apart than the K5000's.
+    #[test]
+    fn geq_bands_share_one_amplifier() {
+        for sign in [-1i8, 1] {
+            for freq in [180.0, 390.0, 1300.0, 3900.0] {
+                let gain = geq_gain([6 * sign; 7], freq) * f32::from(sign);
+                assert!((13.0..17.0).contains(&gain), "{freq} Hz: {gain}");
             }
-            assert!(
-                (20.0 * peak.log10() - db).abs() < 0.1,
-                "{steps} steps gave {peak}"
-            );
         }
     }
 
