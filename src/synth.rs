@@ -46,6 +46,12 @@ const DCA_FALL: f32 = 1.0 / 256.0;
 /// Q of one 2-pole DCF stage per 2-bit resonance code: Butterworth, then a factor `1 + sqrt(2)` per
 /// code. Isolated notes give 0.71 (static filters), 1.71 (A049, A052), ~4 (A023) and 10..12 (A054).
 const DCF_STAGE_Q: [f32; 4] = [0.707, 1.707, 4.121, 9.95];
+/// Q of each stage and peak frequency against the cutoff when both stages have resonance code 3, i.e.
+/// panel resonance 7. Measured on Cumos (A054), whose first layer holds the cutoff still: the recording
+/// rings at 687 Hz where the cutoff code gives 871 Hz. The only other factory A patch with this setting
+/// (A001) keeps the filter nearly open. With a single stage at code 3 (A050, A058, A068, A096) the peak
+/// stays at the cutoff. Why the pair peaks lower is not known.
+const DCF_FULL_RESONANCE: (f32, f32) = (20.0, 0.79);
 /// Gain of one DCF stage per 2-bit level code: `1 - code / 4`. The OS spreads user levels 1..7 over
 /// the two stages as (1,0) (1,1) (2,1) (2,2) (3,1) (3,2) (3,3); for level 5 to be below level 4 the
 /// steps must grow in dB, and loudness across 46 patches gives -2.2 +/- 1.2 dB for the first ones.
@@ -646,6 +652,8 @@ pub struct DcfStage {
     pub bypass: bool,
     pub highpass: bool,
     pub q: f32,
+    /// Peak frequency relative to the cutoff
+    pub tune: f32,
     pub gain: f32,
     ic1: f32,
     ic2: f32,
@@ -660,6 +668,7 @@ impl Default for DcfStage {
             bypass: false,
             highpass: false,
             q: std::f32::consts::FRAC_1_SQRT_2,
+            tune: 1.0,
             gain: 1.0,
             ic1: 0.0,
             ic2: 0.0,
@@ -690,10 +699,17 @@ pub fn dcf_panel_cutoff_hz(cutoff: u8) -> f32 {
 /// Magnitude of the two-stage DCF at `hz` for panel settings, without envelope or key tracking.
 pub fn dcf_panel_magnitude(highpass: bool, cutoff: u8, resonance: u8, hz: f32) -> f32 {
     let r = hz / dcf_panel_cutoff_hz(cutoff).max(1.0);
-    DCF_RESONANCE_STAGES[usize::from(resonance & 7)]
+    let codes = DCF_RESONANCE_STAGES[usize::from(resonance & 7)];
+    codes
         .iter()
         .map(|&code| {
-            let den = (1.0 - r * r).hypot(r / DCF_STAGE_Q[code]);
+            let (q, tune) = if codes == [3, 3] {
+                DCF_FULL_RESONANCE
+            } else {
+                (DCF_STAGE_Q[code], 1.0)
+            };
+            let r = r / tune;
+            let den = (1.0 - r * r).hypot(r / q);
             if highpass {
                 r * r / den
             } else {
@@ -714,6 +730,17 @@ impl DcfStage {
             gain: tables.dcf_level[usize::from((byte >> 2) & 3)],
             ..Self::default()
         }
+    }
+
+    /// Decode both stage bytes; two stages at full resonance act on each other.
+    fn pair_from_registers(bytes: [u8; 2], tables: &IfftTables) -> [Self; 2] {
+        let mut stages = bytes.map(|b| Self::from_register(b, tables));
+        if bytes.iter().all(|b| b & 0x23 == 3) {
+            for stage in &mut stages {
+                (stage.q, stage.tune) = DCF_FULL_RESONANCE;
+            }
+        }
+        stages
     }
 
     /// `g` = tan(pi * cutoff / sample rate)
@@ -788,7 +815,7 @@ impl AdditiveVoice {
     /// Load both filter stages and the cutoff ramp from the key-on bytes.
     fn start_dcf(&mut self, sr: f32, tables: &IfftTables) {
         let ko = &self.k015_keyon;
-        self.dcf_stage = [ko[9], ko[10]].map(|b| DcfStage::from_register(b, tables));
+        self.dcf_stage = DcfStage::pair_from_registers([ko[9], ko[10]], tables);
         self.dcf_highpass = self.dcf_stage[0].highpass;
         (self.dcf_ramp, self.dcf_code) = if (ko[9] & 0x40) != 0 {
             (DcfRamp::Attack(0.0), f32::from(ko[11]))
@@ -843,9 +870,9 @@ impl AdditiveVoice {
             return;
         }
         self.dcf_cutoff_hz = hz;
-        let g = (PI * hz.clamp(20.0, sr * 0.45) / sr).tan();
         for stage in &mut self.dcf_stage {
-            stage.set_cutoff(g);
+            let hz = (hz * stage.tune).clamp(20.0, sr * 0.45);
+            stage.set_cutoff((PI * hz / sr).tan());
         }
     }
 
@@ -2113,7 +2140,12 @@ mod tests {
         // -3 dB per stage at the cutoff without resonance, the product of the stage Qs with it
         let at_cutoff = |res| dcf_panel_magnitude(false, 64, res, dcf_panel_cutoff_hz(64));
         assert!((at_cutoff(0) - 0.5).abs() < 1e-3);
-        assert!((at_cutoff(7) - DCF_STAGE_Q[3].powi(2)).abs() < 1e-2);
+        // One stage at code 3 peaks at the cutoff, two peak below it
+        assert!((at_cutoff(5) - DCF_STAGE_Q[1] * DCF_STAGE_Q[3]).abs() < 1e-2);
+        let (q, tune) = DCF_FULL_RESONANCE;
+        let peak = dcf_panel_magnitude(false, 64, 7, tune * dcf_panel_cutoff_hz(64));
+        assert!((peak - q * q).abs() < 1.0, "{peak}");
+        assert!(peak > 10.0 * at_cutoff(7));
     }
 
     #[test]
@@ -2200,6 +2232,21 @@ mod tests {
         voice.k015_voice[1] = 80;
         voice.sync_pitch_from_k015(44_100.0);
         assert!(!voice.env_settled);
+    }
+
+    #[test]
+    fn only_two_stages_at_full_resonance_peak_below_the_cutoff() {
+        let t = IfftTables::new(44_100.0);
+        for (bytes, tuned) in [
+            ([3, 3], true),
+            ([1, 3], false),
+            ([3, 2], false),
+            ([3, 0x23], false),
+        ] {
+            let [a, b] = DcfStage::pair_from_registers(bytes, &t);
+            assert_eq!((a.tune < 1.0, b.tune < 1.0), (tuned, tuned), "{bytes:?}");
+            assert_eq!(a.q == t.dcf_q[3], bytes[0] & 3 == 3 && !tuned, "{bytes:?}");
+        }
     }
 
     #[test]
