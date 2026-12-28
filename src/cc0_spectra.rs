@@ -5,10 +5,10 @@
 //! renders of the factory presets with recordings of a K5000. Harmonics 15 to 75 of #398 and the
 //! General MIDI waves come from isolated K5000W notes instead, one per wave. #395 comes from the filter
 //! sweep over a held note in GasLeak; few of its harmonics above 30 stand out there, so those are kept
-//! at -12 dB or less. #406 is a drawbar organ: harmonics 2, 4, 6, 8, 12 and 16 come from comparing one
-//! held note of Lumino with its render, and were checked on two other presets. Harmonics the recording
-//! does not show are set to -45 dB. The third is uncertain because other notes overlap it there; its
-//! level is the one that suits all three presets.
+//! at -12 dB or less. #406 is a drawbar organ: its levels come from an ambient K5000S sound that uses it
+//! in one of three layers, and were checked on a held note of Lumino, whose second harmonic lies within
+//! 1 dB of the render. Harmonics from the fifth up are weak or absent there; those that do not show are set to
+//! -50 dB or less. Notes transcribed anew with this table fit two of three factory presets better.
 //! #414 comes from a held bass note of a K5000S recording in which it is the only source, and was checked
 //! on a second sound: it is no square wave, its even harmonics are as strong as the odd ones.
 //! No Kawai sample data is included.
@@ -42,7 +42,7 @@ pub const FITTED_SPECTRA: &[(usize, [u8; FITTED_HARMONICS])] = &[
     (401, [0, 11, 20, 23, 10, 17, 18, 19, 16, 24, 31, 26, 24, 25, 30, 32, 36, 38, 37, 38, 38, 38, 30, 29, 29, 26, 21, 21, 15, 16, 14, 14, 14, 14, 15, 16, 17, 16, 19, 19, 20, 20, 21, 21, 22, 23, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 28, 28, 28, 28, 29]),
     (403, [26, 0, 5, 0, 14, 0, 17, 13, 21, 20, 26, 23, 30, 29, 27, 27, 30, 26, 30, 27, 30, 28, 32, 26, 34, 33, 31, 35, 39, 37, 37, 35, 39, 37, 39, 35, 40, 40, 44, 41, 45, 44, 48, 50, 51, 53, 54, 63, 56, 57, 57, 57, 57, 56, 56, 55, 54, 53, 52, 52, 52, 52, 52, 52, 52, 52, 53, 53, 53, 53, 53, 53, 53, 53, 54, 54, 54, 54, 54, 54]),
     (404, [0, 10, 18, 12, 11, 12, 18, 9, 21, 28, 32, 27, 25, 24, 29, 26, 28, 23, 27, 25, 26, 23, 27, 26, 27, 27, 28, 28, 29, 28, 28, 28, 28, 28, 28, 27, 25, 27, 24, 26, 24, 26, 28, 27, 28, 29, 31, 30, 31, 31, 32, 33, 34, 34, 35, 36, 36, 37, 37, 38, 38, 38, 39, 39, 39, 39, 39, 39, 40, 40, 40, 40, 40, 40, 40, 40, 41, 41, 41, 41]),
-    (405, [0, 13, 12, 11, 45, 22, 45, 20, 45, 45, 45, 26, 45, 45, 45, 33, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45]),
+    (405, [0, 2, 2, 17, 50, 26, 52, 33, 55, 55, 55, 48, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55]),
     (407, [0, 32, 19, 43, 28, 39, 1, 22, 20, 26, 27, 38, 52, 49, 50, 47, 43, 44, 44, 45, 45, 46, 46, 46, 47, 47, 47, 48, 48, 48, 49, 49, 49, 49, 50, 50, 50, 51, 51, 51, 51, 51, 52, 52, 52, 52, 52, 53, 53, 53, 53, 53, 54, 54, 54, 54, 54, 54, 55, 55, 55, 55, 55, 55, 55, 56, 56, 56, 56, 56, 56, 56, 56, 57, 57, 57, 57, 57, 57, 57]),
     (409, [0, 0, 5, 9, 7, 16, 17, 17, 24, 25, 22, 19, 16, 21, 21, 22, 26, 27, 28, 30, 31, 30, 32, 31, 31, 31, 33, 33, 34, 35, 32, 34, 31, 34, 34, 34, 34, 34, 34, 35, 31, 32, 30, 32, 32, 31, 30, 31, 31, 31, 31, 31, 31, 32, 32, 32, 33, 33, 34, 34, 35, 35, 36, 37, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39, 40, 40, 40, 40, 40, 40]),
     (410, [0, 4, 8, 14, 18, 13, 17, 10, 13, 10, 13, 13, 15, 16, 18, 19, 20, 22, 23, 24, 22, 25, 24, 25, 24, 25, 24, 26, 23, 29, 32, 32, 33, 35, 38, 37, 36, 37, 40, 36, 36, 34, 36, 33, 32, 29, 33, 32, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 32, 32, 32, 33, 33, 33, 33, 33, 33, 34, 34, 34, 34, 34, 34, 34, 34, 35, 35, 35]),
