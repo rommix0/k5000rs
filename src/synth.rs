@@ -777,8 +777,13 @@ const K015_CLOCK_HZ: f32 = 44_100.0;
 /// K015-FP LFO speed byte -> Hz. The byte is a minifloat (3-bit exponent, 4-bit mantissa) added
 /// to a 22-bit phase counter every sample. Vibrato on hardware recordings agrees within 0.5 %:
 /// speed 90 -> 4.37 Hz (measured 4.36), 91 -> 4.54 (4.53), 93 -> 4.88 (4.88).
+///
+/// The mantissa keeps its hidden one at exponent 0 too, so the slowest cycle takes 11.9 s. Held
+/// notes of two pads at speed 5 fit a cycle of 9.06 s, 10.5 units; a plain mantissa gives 19 s.
 pub fn k015_lfo_hz(speed: u8) -> f32 {
-    k018_float(u32::from(speed & 0x7F), 4) as f32 * (K015_CLOCK_HZ / (1u32 << 22) as f32)
+    let (exp, mant) = (speed >> 4 & 7, f32::from(speed & 0x0F));
+    let units = 0.5 * (16.0 + mant) * f32::from(1u8 << exp);
+    units * (K015_CLOCK_HZ / (1u32 << 22) as f32)
 }
 
 /// K015-FP LFO pitch-depth byte -> peak swing in cents, as measured on hardware recordings.
@@ -919,7 +924,10 @@ impl AdditiveVoice {
     ///
     /// The oscillator restarts from phase 0 at key-on, waits for the onset delay, then depth fades
     /// in linearly while the speed rises from `1 - fade_speed / 64` of its setting. Delay and
-    /// fade-in count units of 2048 samples (measured on note-aligned vibrato in recordings).
+    /// fade-in count units of 2048 samples (measured on note-aligned vibrato in recordings). The
+    /// delay is a minifloat, equal to its code up to 32: at code 83 a held Lumino note shows no
+    /// tremolo for at least 7.8 s, where a plain count would start it after 3.9 s. The same
+    /// format is likely for the fade-in, but no long one has been measured.
     fn tick_lfo(&mut self, dt: f32) {
         const UNIT_SECONDS: f32 = 2048.0 / K015_CLOCK_HZ;
         let wave = self.k015_keyon[0x15];
@@ -929,7 +937,8 @@ impl AdditiveVoice {
         let dcf_dep = f32::from(self.k015_keyon[0x10] & 0x7F);
         // Key-on bytes 0xF6..0xF8: bit 7 enables, bits 0..6 are the value
         let [delay, fade, fade_speed] =
-            [0x16, 0x17, 0x18].map(|i: usize| f32::from(self.k015_keyon[i] & 0x7F));
+            [0x16, 0x17, 0x18].map(|i: usize| u32::from(self.k015_keyon[i] & 0x7F));
+        let (delay, fade) = (k018_float(delay, 4) as f32, fade as f32);
         self.lfo_time += dt;
         let t = self.lfo_time - delay * UNIT_SECONDS;
         if t <= 0.0 || (pitch_dep == 0 && dcf_dep == 0.0 && (dca_raw & 0x7F) == 0) {
@@ -943,7 +952,7 @@ impl AdditiveVoice {
         } else {
             1.0
         };
-        let start_speed = 1.0 - fade_speed / 64.0;
+        let start_speed = 1.0 - fade_speed as f32 / 64.0;
         let hz = k015_lfo_hz(speed) * (start_speed + (1.0 - start_speed) * fade_in);
         let prev = self.lfo_phase;
         self.lfo_phase = (self.lfo_phase + hz * dt.min(t)).fract();
@@ -974,15 +983,10 @@ impl AdditiveVoice {
         self.lfo_cut_steps = dcf_dep * lg;
         let dca_dep = f32::from(dca_raw & 0x3F) / 32.0;
         let dca_l = if (dca_raw & 0x80) != 0 { -lg } else { lg };
-        // Only the falling half of the wave moves the volume. In the Lumino recording a held note
-        // stays within 0.4 dB of the volume codes the OS writes for 3.6 s after the delay ends,
-        // while its sine LFO rises at depth 30 of 32. The lowest point, silence at full depth, is
-        // assumed: no recording at hand holds a deep tremolo through its trough.
-        let dip = if wave == 3 {
-            0.5 * (fade_in - dca_l) // the square swings between 0 and 1
-        } else {
-            -dca_l
-        };
+        // The wave swings the volume between full and, at full depth, silence. Held notes of two
+        // pads follow this through the trough, 20 to 27 dB down; a wave whose rising half leaves
+        // the volume alone fits them worse. That the volume is full during the delay is assumed.
+        let dip = 0.5 * (fade_in - dca_l);
         self.lfo_dca_mul = 1.0 - dca_dep.min(1.0) * dip.clamp(0.0, 1.0);
     }
 
@@ -2303,6 +2307,51 @@ mod tests {
         assert_eq!(k015_lfo_cents(0), 0.0);
         assert!((1..=127).all(|d| k015_lfo_cents(d) > k015_lfo_cents(d - 1)));
         assert_eq!(k015_lfo_cents(255), 1200.0);
+    }
+
+    #[test]
+    fn k015_lfo_speed_keeps_its_hidden_one_at_exponent_zero() {
+        let seconds = |speed| 1.0 / k015_lfo_hz(speed);
+        assert!((seconds(5) - 9.06).abs() < 0.01);
+        assert!((k015_lfo_hz(90) - 4.37).abs() < 0.01);
+        assert!((1..=127).all(|s| k015_lfo_hz(s) > k015_lfo_hz(s - 1)));
+        assert_eq!(k015_lfo_hz(0x80 | 5), k015_lfo_hz(5));
+    }
+
+    #[test]
+    fn full_tremolo_falls_from_a_quarter_cycle_to_silence_at_three_quarters() {
+        let mut synth = K5000Synth::new(44_100.0);
+        let voice = &mut synth.voices[0];
+        voice.active = true;
+        voice.k015_keyon[0x15] = 5; // sine
+        voice.k015_voice[4] = 5;
+        voice.k015_voice[6] = 32;
+        let gains: Vec<f32> = (0..9060)
+            .map(|_| {
+                voice.tick_lfo(0.001);
+                voice.lfo_dca_mul
+            })
+            .collect();
+        assert!(gains[2265] > 0.999 && gains[6795] < 0.001);
+        assert!(gains[2270..6790].windows(2).all(|g| g[1] <= g[0]));
+    }
+
+    #[test]
+    fn long_lfo_delay_is_a_minifloat() {
+        for (code, seconds) in [(20u8, 0.929f32), (83, 14.118)] {
+            let mut synth = K5000Synth::new(44_100.0);
+            let voice = &mut synth.voices[0];
+            voice.k015_keyon[0x15] = 5;
+            voice.k015_keyon[0x16] = 0x80 | code;
+            voice.k015_voice[4] = 90;
+            voice.k015_voice[6] = 32;
+            let start = (0..20_000).find(|_| {
+                voice.tick_lfo(0.001);
+                voice.lfo_dca_mul < 1.0
+            });
+            let start = start.expect("the LFO starts") as f32 * 0.001;
+            assert!((start - seconds).abs() < 0.02, "code {code}: {start} s");
+        }
     }
 
     #[test]
