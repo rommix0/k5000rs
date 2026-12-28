@@ -923,13 +923,13 @@ impl AdditiveVoice {
     /// Advance the K015-FP hardware LFO by `dt` seconds and refresh its pitch/cutoff/DCA multipliers.
     ///
     /// The oscillator restarts from phase 0 at key-on, waits for the onset delay, then depth fades
-    /// in linearly while the speed rises from `1 - fade_speed / 64` of its setting. Delay and
-    /// fade-in count units of 2048 samples (measured on note-aligned vibrato in recordings). The
-    /// delay is a minifloat, equal to its code up to 32: at code 83 a held Lumino note shows no
-    /// tremolo for at least 7.8 s, where a plain count would start it after 3.9 s. The same
-    /// format is likely for the fade-in, but no long one has been measured.
+    /// in linearly while the speed rises from `1 - fade_speed / 64` of its setting. The fade-in
+    /// counts units of 2048 samples and the delay units of 4096. The delay is measured on two
+    /// K5000S pads at code 36, and agrees with a held Lumino note at code 83 whose tremolo starts
+    /// 7.5 to 7.8 s after key-down. Short codes are too short to tell in the recordings.
     fn tick_lfo(&mut self, dt: f32) {
-        const UNIT_SECONDS: f32 = 2048.0 / K015_CLOCK_HZ;
+        const DELAY_SECONDS: f32 = 4096.0 / K015_CLOCK_HZ;
+        const FADE_SECONDS: f32 = 2048.0 / K015_CLOCK_HZ;
         let wave = self.k015_keyon[0x15];
         let speed = self.k015_voice[4] & 0x7F;
         let pitch_dep = self.k015_voice[2];
@@ -938,9 +938,9 @@ impl AdditiveVoice {
         // Key-on bytes 0xF6..0xF8: bit 7 enables, bits 0..6 are the value
         let [delay, fade, fade_speed] =
             [0x16, 0x17, 0x18].map(|i: usize| u32::from(self.k015_keyon[i] & 0x7F));
-        let (delay, fade) = (k018_float(delay, 4) as f32, fade as f32);
+        let (delay, fade) = (delay as f32, fade as f32);
         self.lfo_time += dt;
-        let t = self.lfo_time - delay * UNIT_SECONDS;
+        let t = self.lfo_time - delay * DELAY_SECONDS;
         if t <= 0.0 || (pitch_dep == 0 && dcf_dep == 0.0 && (dca_raw & 0x7F) == 0) {
             self.lfo_pitch_mul = 1.0;
             self.lfo_cut_steps = 0.0;
@@ -948,7 +948,7 @@ impl AdditiveVoice {
             return;
         }
         let fade_in = if fade > 0.0 {
-            (t / (fade * UNIT_SECONDS)).min(1.0)
+            (t / (fade * FADE_SECONDS)).min(1.0)
         } else {
             1.0
         };
@@ -2337,8 +2337,8 @@ mod tests {
     }
 
     #[test]
-    fn long_lfo_delay_is_a_minifloat() {
-        for (code, seconds) in [(20u8, 0.929f32), (83, 14.118)] {
+    fn lfo_delay_counts_4096_samples_per_code() {
+        for (code, seconds) in [(20u8, 1.858f32), (83, 7.709)] {
             let mut synth = K5000Synth::new(44_100.0);
             let voice = &mut synth.voices[0];
             voice.k015_keyon[0x15] = 5;
@@ -2361,7 +2361,7 @@ mod tests {
             let voice = &mut synth.voices[0];
             voice.active = true;
             voice.k015_keyon[0x15] = wave;
-            voice.k015_keyon[0x16] = 0x80 | 20; // delay, 0.93 s
+            voice.k015_keyon[0x16] = 0x80 | 10; // delay, 0.93 s
             voice.k015_keyon[0x17] = 0x80 | 15; // fade-in, 0.70 s
             voice.k015_voice[4] = 60;
             voice.k015_voice[6] = 32; // full depth
