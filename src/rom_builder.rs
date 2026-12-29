@@ -729,7 +729,7 @@ fn generate_cc0_wave(idx: usize, cat: WaveCategory, mip_tier: u8) -> (Vec<i16>, 
             (out, true)
         }
         WaveCategory::SynthPulse => {
-            // Bandlimited fixed-duty analog pulse wave (Pulse1=25%, Pulse2=15%, Pulse20=3/16, Pulse40=40%)
+            // Bandlimited fixed-duty analog pulse wave (Pulse1=25%, Pulse2=15%, Pulse20=3/16, Pulse40=35%)
             let n = loop_len_32;
             let mut out = vec![0.0f32; n];
             let cycles = 32.0f64;
@@ -738,13 +738,18 @@ fn generate_cc0_wave(idx: usize, cat: WaveCategory, mip_tier: u8) -> (Vec<i16>, 
                 416 => 0.15,
                 // A recording keeps harmonics 10, 15 and 20 and lacks the 16th, so it is 3/16, not 20%.
                 417 => 3.0 / 16.0,
-                418 => 0.40,
+                // A recording fits 35% better than 40%, with a weaker fundamental and more top.
+                418 => 0.35,
                 _ => 0.25,
             };
-            let max_h = cap_harmonics(24, mip_tier);
+            let (harmonics, fundamental) = if idx == 418 { (32, 0.71) } else { (24, 1.0) };
+            let max_h = cap_harmonics(harmonics, mip_tier);
             for h in 1..=max_h {
                 let hf = h as f32;
-                let a = ((PI * hf * pw).sin() / hf) * (1.0 - (hf / (max_h as f32 + 2.0)).powi(2));
+                let level = if h == 1 { fundamental } else { 1.0 };
+                let a = level
+                    * ((PI * hf * pw).sin() / hf)
+                    * (1.0 - (hf / (max_h as f32 + 2.0)).powi(2));
                 let w = std::f64::consts::TAU * cycles * (h as f64) / (n as f64);
                 add_sine(&mut out, a, w, 0.0);
             }
