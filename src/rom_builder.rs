@@ -638,13 +638,56 @@ const BREATHY_C5: [i8; 20] = [
     0, 0, 3, 2, 0, 0, 0, 0, 8, 10, 10, 8, 6, 7, 10, 14, 16, 16, 18, 18,
 ];
 
+/// "Syn Square2" in the wave list; it is no square wave, see [`FITTED_SPECTRA`].
+const SQUARE_CYCLE: usize = 414;
+
+/// Gains of [`SQUARE_CYCLE`] from C4 up, in dB on top of its fitted spectrum, one value a harmonic;
+/// the last one goes on. The spectrum comes from a low note and fits below C4. The keys from C4 to
+/// D5 of a K5000S recording whose keys can be seen have a much stronger 2nd and 3rd harmonic. A
+/// second recording with the same wave, not used for the measurement, comes closer with these too,
+/// and both get further away if the gains also apply below C4.
+/// The falling top half comes from the second recording, and the level from additive sources that
+/// sound together with the wave in the first.
+const SQUARE_C4: [i8; 32] = [
+    -3, 13, 8, -1, 2, -2, 4, 3, 1, -1, -3, -4, -6, -6, -8, -9, -9, -10, -11, -12, -13, -14, -14,
+    -15, -16, -17, -17, -17, -17, -18, -18, -20,
+];
+
+/// "Nasty" in the wave list.
+const NASTY_CYCLE: usize = 420;
+
+/// Gains of [`NASTY_CYCLE`] for C5 to B5, in dB on top of its fitted spectrum, one value a harmonic.
+/// Measured on six melody notes over five keys of a K5000S recording whose keys can be seen: the
+/// difference follows the harmonic number from key to key. The fundamental measures 12 dB and is
+/// set to 9, which suits a second version of the notes and a factory preset better. From C4 to B4
+/// only the fundamental is raised, by 5 dB, which both recordings with that zone ask for.
+const NASTY_C5: [i8; 16] = [9, 4, -1, -3, 0, 1, 3, -6, -3, 11, 0, 1, 2, -6, -5, -8];
+
+/// #422 Bottom Cyc, index 421.
+const BOTTOM_CYCLE: usize = 421;
+
+/// Correction of [`BOTTOM_CYCLE`] from C4 to B4 in dB, harmonic 1 first; the last value holds for the
+/// harmonics above. The wave's spectrum comes from very low notes. In a recording of held notes from
+/// C4 up, the harmonics fall away much faster.
+const BOTTOM_C4: [i8; 17] = [
+    0, 0, 0, -2, -2, -4, -8, -14, -12, -16, -14, -16, -20, -28, -30, -30, -40,
+];
+
+/// The same correction from C5 up.
+const BOTTOM_C5: [i8; 13] = [0, -1, -5, -17, -17, -22, -19, -27, -26, -26, -33, -34, -40];
+
+/// "Syn Pulse1" in the wave list. Below C4 its fundamental measures 4 dB weaker than fitted: two
+/// K5000S recordings whose keys can be seen and a factory preset all come closer to it.
+const PULSE_CYCLE: usize = 415;
+
 /// Gain in dB of harmonic `h` in one tier of a fitted wave, on top of its fitted spectrum. The
 /// samples of #396 for C6 and above have a weak fundamental: the top voice of PowerK5K (A001),
 /// two octaves above the keys, has almost none in the recording. Derived from that preset, and
 /// checked on the ten other factory presets that use the wave: eight come closer to their
 /// recordings, one gets further away.
 ///
-/// #393 has more breath noise and a stronger 3rd harmonic from C4 to B5; see [`BREATHY_C4`].
+/// #393 has more breath noise and a stronger 3rd harmonic from C4 to B5; see [`BREATHY_C4`]. Below
+/// C4 only the breath is clear, from held low notes of the same recording.
 fn tier_harmonic_gain(idx: usize, mip_tier: u8, h: usize) -> f32 {
     let measured = |gains: &[i8]| {
         gains
@@ -655,6 +698,15 @@ fn tier_harmonic_gain(idx: usize, mip_tier: u8, h: usize) -> f32 {
     match (idx, mip_tier, h) {
         (BREATHY_LOOP, TIER_BASE, _) => measured(&BREATHY_C4),
         (BREATHY_LOOP, TIER_C5, _) => measured(&BREATHY_C5),
+        (BREATHY_LOOP, TIER_LOW, 17..) => 16.0,
+        (SQUARE_CYCLE, TIER_BASE | TIER_C5, _) => measured(&SQUARE_C4),
+        // The wave is 3 dB weaker in every zone, next to additive sources in the same sound.
+        (SQUARE_CYCLE, _, _) => -3.0,
+        (NASTY_CYCLE, TIER_C5, _) => measured(&NASTY_C5),
+        (NASTY_CYCLE, TIER_BASE, 1) => 5.0,
+        (BOTTOM_CYCLE, TIER_BASE, _) => measured(&BOTTOM_C4),
+        (BOTTOM_CYCLE, TIER_C5 | TIER_C6 | TIER_C7, _) => measured(&BOTTOM_C5),
+        (PULSE_CYCLE, TIER_LOW, 1) => -4.0,
         (396, TIER_C6 | TIER_C7, 1) => -12.0,
         (396, TIER_C6 | TIER_C7, 4..) => -6.0,
         (396, TIER_BASE | TIER_C5, 1) => -4.0,
