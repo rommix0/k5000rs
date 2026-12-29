@@ -519,10 +519,26 @@ fn generate_fitted_wave(
             *s += h;
         }
         ease_loop_peaks(&mut buf);
+        // The breathy zones of #393 need another pass or two.
+        for _ in 0..4 {
+            if idx != BREATHY_LOOP || crest(&buf) < MAX_LOOP_CREST {
+                break;
+            }
+            ease_loop_peaks(&mut buf);
+        }
     }
     buf.iter()
         .map(|&s| (s * gain).clamp(-32767.0, 32767.0).round() as i16)
         .collect()
+}
+
+/// The tallest peak that easing should leave in the breathy loop, relative to its RMS.
+const MAX_LOOP_CREST: f32 = 3.25;
+
+/// Tallest peak of `x` relative to its RMS.
+fn crest(x: &[f32]) -> f32 {
+    let rms = (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+    x.iter().fold(0.0f32, |peak, s| peak.max(s.abs())) / rms
 }
 
 /// Turns the rare tall peaks of a loop down to about `LOOP_CREST` times its RMS, which stays the
@@ -604,13 +620,41 @@ fn colour_at(gains_db: &[i8; COLOUR_BANDS.len()], freq: f32) -> f32 {
     f32::from(gains_db[above - 1]) * (1.0 - t) + f32::from(gains_db[above]) * t
 }
 
+/// The pad loop with breath noise at the top (#393).
+const BREATHY_LOOP: usize = 392;
+
+/// Gains of [`BREATHY_LOOP`] for C4 to B4, in dB on top of its fitted spectrum, one value a
+/// harmonic; the last one goes on. Measured on single melody notes of a K5000S recording whose keys
+/// can be seen: the difference follows the harmonic number from key to key, so it belongs to the
+/// wave and not to a filter. That recording also has a 2nd harmonic about 8 dB weaker, which is left
+/// out: a factory preset with the same wave gets further away from its recording with it.
+const BREATHY_C4: [i8; 32] = [
+    0, 0, 8, 3, 0, 0, 3, 0, 0, 1, 0, 3, 6, 11, 8, 11, 9, 13, 13, 14, 9, 11, 11, 11, 12, 11, 9, 12,
+    14, 13, 14, 13,
+];
+
+/// The same for C5 to B5, where the loop ends at the 20th harmonic.
+const BREATHY_C5: [i8; 20] = [
+    0, 0, 3, 2, 0, 0, 0, 0, 8, 10, 10, 8, 6, 7, 10, 14, 16, 16, 18, 18,
+];
+
 /// Gain in dB of harmonic `h` in one tier of a fitted wave, on top of its fitted spectrum. The
 /// samples of #396 for C6 and above have a weak fundamental: the top voice of PowerK5K (A001),
 /// two octaves above the keys, has almost none in the recording. Derived from that preset, and
 /// checked on the ten other factory presets that use the wave: eight come closer to their
 /// recordings, one gets further away.
+///
+/// #393 has more breath noise and a stronger 3rd harmonic from C4 to B5; see [`BREATHY_C4`].
 fn tier_harmonic_gain(idx: usize, mip_tier: u8, h: usize) -> f32 {
+    let measured = |gains: &[i8]| {
+        gains
+            .get(h - 1)
+            .or(gains.last())
+            .map_or(0.0, |&db| f32::from(db))
+    };
     match (idx, mip_tier, h) {
+        (BREATHY_LOOP, TIER_BASE, _) => measured(&BREATHY_C4),
+        (BREATHY_LOOP, TIER_C5, _) => measured(&BREATHY_C5),
         (396, TIER_C6 | TIER_C7, 1) => -12.0,
         (396, TIER_C6 | TIER_C7, 4..) => -6.0,
         (396, TIER_BASE | TIER_C5, 1) => -4.0,
@@ -2442,10 +2486,11 @@ mod tests {
         for (idx, levels) in FITTED_SPECTRA.iter().filter(|w| (391..=397).contains(&w.0)) {
             let flat = [0; COLOUR_BANDS.len()];
             let wave = generate_fitted_wave(*idx, levels, &flat, 0.5, TIER_BASE);
-            let peak = wave.iter().map(|&s| f32::from(s).abs()).fold(0.0, f32::max);
-            let power: f32 = wave.iter().map(|&s| f32::from(s).powi(2)).sum();
-            let crest = peak / (power / wave.len() as f32).sqrt();
-            assert!(crest < 3.3, "wave {idx}: crest {crest}");
+            for tier in [TIER_BASE, TIER_C5] {
+                let zone = generate_fitted_wave(*idx, levels, &flat, 0.5, tier);
+                let crest = crest(&zone.iter().map(|&s| f32::from(s)).collect::<Vec<_>>());
+                assert!(crest < 3.3, "wave {idx}, zone {tier}: crest {crest}");
+            }
             // The loop point must be as smooth as the rest.
             let step = |a: i16, b: i16| (i32::from(a) - i32::from(b)).abs();
             let steepest = wave.windows(2).map(|w| step(w[0], w[1])).max().unwrap();
